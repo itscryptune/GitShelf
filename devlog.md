@@ -18,3 +18,5 @@
 > I fixed a small bug which was making the stash list duplicate itself. I added `rename`, `tags`, `notes` and `text search`. The name and notes belong to GitShelf's record, so changing them do not require rewriting the underlying stash. Tags are normalized to lowercase to avoid treating the same tag written in different cases as two separate tags.
 
 > Preview now separates staged and unstaged changes, and search includes saved file paths. Found an inconsitency in the first diff implementation: the stat interpreted Git pathspec magic while the patch treated paths literally. Both calls now use the same literal-path flag
+
+> I added `apply` with a clean worktree check. The original stash stays in place if applying it fails. I checked the overlap case separatly so the conflict did not affect the rest of the tests. Created `../GitShelf-conflict` for this.

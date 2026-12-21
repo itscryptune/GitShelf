@@ -382,7 +382,7 @@ matches_paths() {
     oid=${hash[$id]}; parents "$oid" || return 1
     tmp=$(mktemp "$store/.paths.XXXXXX") || return 1
     if ! tracked_diff --name-only -z "$base" "$index_tree" > "$tmp" ||
-    ! tracked_diff --name-only -z "$index_tree" "$oid" >> "$tmp"; then
+        ! tracked_diff --name-only -z "$index_tree" "$oid" >> "$tmp"; then
         rm -f "$tmp"; return 1
     fi
     if [[ -n $extra ]] && ! g ls-tree -rz --name-only "$extra" >> "$tmp"; then
@@ -393,6 +393,28 @@ matches_paths() {
     done < "$tmp"
     rm -f "$tmp"
     return "$result"
+}
+
+clean_tree() {
+    local porcelain
+    porcelain=$(g status --porcelain --untracked-files=all) || return 1
+    [[ -z $porcelain ]] || { fail 'working tree and index must be clean'; return 1; }
+}
+
+apply_entry() {
+    local id=${1:-} opt=${2:-}
+    (( $# == 1 || $# == 2 )) && [[ -z $opt || $opt == --index ]] ||
+        { fail 'apply: ID [--index]'; return 2; }
+    available "$id" || return $?
+    [[ ${state[$id]} != trash ]] || { fail 'recover from trash first'; return 1; }
+    clean_tree || return 1
+    local -a options=()
+    [[ $opt != --index ]] || options+=(--index)
+    if ! g stash apply "${options[@]}" "${hash[$id]}"; then
+        fail 'Git apply failed; stash preserved. Inspect git status and resolve manually.'
+        return 1
+    fi
+    printf 'Applied %s; stash preserved.\n' "$id"
 }
 
 main() {
@@ -429,6 +451,7 @@ main() {
         search) search_entries "$@" ;;
         inspect) inspect_entry "$@" ;;
         diff) diff_entry "$@" ;;
+        apply) apply_entry "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }
