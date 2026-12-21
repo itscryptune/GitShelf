@@ -7,7 +7,7 @@ fail() {
 
 usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
-        'Commands: list, native, help, --version'
+        'Commands: list, native, help, save, --version'
 }
 
 refresh_native() {
@@ -232,6 +232,38 @@ list_entries() {
     done < <(ordered_ids "$collection")
 }
 
+save_stash() {
+    local title='' arg before after from=$branch
+    local -a options=()
+    for arg in "$@"; do
+        case $arg in
+            --include-untracked) options+=(-u) ;;
+            --keep-index) options+=(--keep-index) ;;
+            -*) fail "save: unknown option $arg"; return 2 ;;
+            *) [[ -z $title && -n $arg ]] || { fail 'save: one nonempty name'; return 2; }
+                title=$arg ;;
+        esac
+    done
+    [[ -n $title ]] || title="Work on $from"
+    g rev-parse --verify HEAD >/dev/null 2>&1 || { fail 'make an initial commit first'; return 1; }
+    refresh_native || return 1
+    before=${native_oid[0]:-}
+    g stash push "${options[@]}" -m "$(safe_text "$title")" || return 1
+    refresh_native || return 1
+    after=${native_oid[0]:-}
+    [[ -n $after && $after != "$before" ]] || {
+        fail 'no distinct new stash was created; inspect native list'; return 1;
+    }
+    native_count "$after"
+    (( count == 1 )) || { fail 'new object ambiguous'; return 1; }
+    reconcile || return 1
+    find_id "$after" || return 1
+    [[ -n $found ]] || return 1
+    name[$found]=$title; origin[$found]=$from
+    write_record "$found" || return 1
+    printf 'Saved %s\n' "$found"
+}
+
 main() {
     local repo=.
     while (( $# )); do
@@ -257,6 +289,7 @@ main() {
     case $cmd in
         list) list_entries "$@" ;;
         native) native_list ;;
+        save) save_stash "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }
