@@ -307,12 +307,12 @@ show_entry() {
     local id=$1
     valid_id "$id" || return $?
     printf 'ID: %s\nName: %s\nObject: %s\nBranch: %s\nState: %s\n' \
-        "$id" "$(safe_text "${name[$id]}")" "${hash[$id]}" "$(safe_text "${original[$id]}")" "${state[$id]}"
+        "$id" "$(safe_text "${name[$id]}")" "${hash[$id]}" "$(safe_text "${origin[$id]}")" "${state[$id]}"
     printf 'Created (epoch): %s\nTags: %s\nNotes: %s\nPinned: %s\n' \
         "${created[$id]}" "$(safe_text "${tags[$id]}")" "$(safe_text "${notes[$id]}")" "${pinned[$id]}" 
 }
 
-matches_test() {
+matches_text() {
     local id=$1 query=${2,,} hay
     hay="$id ${name[$id]} ${tags[$id]} ${notes[$id]} ${origin[$id]}"
     [[ ${hay,,} == *"$query"* ]]
@@ -323,10 +323,76 @@ search_entries() {
     local id 
     for id in "${!hash[@]}"; do
         [[ ${state[$id]} != missing ]] || continue
-        if matches_test "$id" "$1"; then
+        if matches_text "$id" "$1" || matches_paths "$id" "$1"; then
             printf '%s %s [%s]\n' "$id" "$(safe_text "${name[$id]}")" "${state[$id]}"
         fi
     done | sort
+}
+
+parents() {
+    local oid=$1
+    base=$(g rev-parse --verify "$oid^1") || return 1
+    index_tree=$(g rev-parse --verify "$oid^2") || return 1
+    extra=$(g rev-parse --verify "$oid^3" 2>/dev/null) || extra=''
+}
+
+tracked_diff() {
+    g --no-pager diff --no-ext-diff --no-textconv --no-color "$@"
+}
+
+inspect_entry() {
+    (( $# == 1 )) || { fail 'inspect: expected ID'; return 2; }
+    local id=$1 oid
+    show_entry "$id" || return $?
+    available "$id" || return $?
+    oid=${hash[$id]}
+    parents "$oid" || return 1
+    printf 'Base: %s\nDate: %s\n' "$base" "$(g show -s --format=%ci "$oid")"
+    printf '\nStaged changes:\n'
+    tracked_diff --name-status "$base" "$index_tree" || return 1
+    printf '\nUnstaged changes:\n'
+    tracked_diff --name-status "$index_tree" "$oid" || return 1
+    printf '\nTracked totals (added/deleted; - means binary):\n'
+    tracked_diff --numstat "$base" "$oid" || return 1
+    printf '\nUntracked snapshot:\n'
+    [[ -z $extra ]] || g ls-tree -r --name-only "$extra"
+}
+
+diff_entry() {
+    local id=${1:-} oid
+    (( $# >= 1 )) || { fail 'diff: expected ID'; return 2; }
+    shift
+    if (( $# )); then
+        [[ $1 == -- ]] || { fail 'diff: use -- before paths'; return 2; }
+        shift
+    fi
+    available "$id" || return $?
+    oid=${hash[$id]}; parents "$oid" || return 1
+    set -o pipefail
+    g --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv --no-color --stat \
+        "$base" "$oid" -- "$@" | LC_ALL=C tr -d '\000-\010\013-\037\177' || return 1
+    g --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv --no-color \
+        "$base" "$oid" -- "$@" | LC_ALL=C tr -d '\000-\010\013-\037\177' || return 1
+    [[ -z $extra ]] || printf '\nUntracked contents omitted; use inspect for names.\n'
+}
+
+matches_paths() {
+    local id=$1 query=${2,,} oid file tmp result=1
+    [[ ${state[$id]} != missing ]] || return 1
+    oid=${hash[$id]}; parents "$oid" || return 1
+    tmp=$(mktemp "$store/.paths.XXXXXX") || return 1
+    if ! tracked_diff --name-only -z "$base" "$index_tree" > "$tmp" ||
+    ! tracked_diff --name-only -z "$index_tree" "$oid" >> "$tmp"; then
+        rm -f "$tmp"; return 1
+    fi
+    if [[ -n $extra ]] && ! g ls-tree -rz --name-only "$extra" >> "$tmp"; then
+        rm -f "$tmp"; return 1
+    fi
+    while IFS= read -r -d '' file; do
+        if [[ ${file,,} == *"$query"* ]]; then result=0; break; fi
+    done < "$tmp"
+    rm -f "$tmp"
+    return "$result"
 }
 
 main() {
@@ -361,6 +427,8 @@ main() {
         unpin) set_pin 0 "$@" ;;
         show) show_entry "$@" ;;
         search) search_entries "$@" ;;
+        inspect) inspect_entry "$@" ;;
+        diff) diff_entry "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }

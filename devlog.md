@@ -16,3 +16,5 @@
 > I added the save command around the git stash push, with an option to include untracked files. The wrapper compares the stash list before and after saving instead of relying only on Git's exit code. That should avoid reporting a new stash when there was nothing to save.
 
 > I fixed a small bug which was making the stash list duplicate itself. I added `rename`, `tags`, `notes` and `text search`. The name and notes belong to GitShelf's record, so changing them do not require rewriting the underlying stash. Tags are normalized to lowercase to avoid treating the same tag written in different cases as two separate tags.
+
+> Preview now separates staged and unstaged changes, and search includes saved file paths. Found an inconsitency in the first diff implementation: the stat interpreted Git pathspec magic while the patch treated paths literally. Both calls now use the same literal-path flag
