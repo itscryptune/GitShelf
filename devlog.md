@@ -10,3 +10,5 @@
 > I added the first reader for git's stash list. The `stash@{n}` position is useful for showing the list but not for remembering a stash, since adding or removing another entry can shift it. I am keeping the full object hash internally instead.
 
 > I started working on the local record store. I wanted to use `flock` for locking files but having some difficulty installing it so decided to go with mkdir to refuse a second process and rmdir on exit. Tested that a failed attempt leaves the existing lock alone.
+
+> I added the counter and refresh logic. Each new stash gets a `GitShelf ID`, while existing ones are matched by their git hash. External changes to the stash list are reconciled when the app runs, and a missing entry is kept in the records rather than silently losing its metadata.

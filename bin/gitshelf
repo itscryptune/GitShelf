@@ -7,7 +7,7 @@ fail() {
 
 usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
-        'Commands: help, --version'
+        'Commands: list, native, help, --version'
 }
 
 refresh_native() {
@@ -116,18 +116,148 @@ write_record() {
     fi
 }
 
+allocate_id() {
+    local last=0
+    if [[ -f $store/counter ]]; then
+        IFS= read -r last < "$store/counter" || return 1
+        [[ $last =~ ^(0|[1-9][0-9]{0,8})$ ]] || { fail 'invalid ID counter'; return 1; }
+    elif (( ${#hash[@]} )); then
+        fail 'ID counter missing'; return 1
+    fi
+    (( last < 999999999 )) || { fail 'counter behind records'; return 1; }
+    local existing
+    for existing in "${!hash[@]}"; do
+        (( 10#$existing <= last )) || { fail 'counter behind records'; return 1; }
+    done
+    ((last+=1))
+    atomic_text "$store/counter" "$last" || return 1
+    printf -v new_id '%03d' "$last"
+}
+
+find_id() {
+    local oid=$1 id
+    found=''
+    for id in "${!hash[@]}"; do
+        if [[ ${hash[id]} == "$oid" ]]; then
+            [[ -z $found ]] || { fail 'duplicate metadata object'; return 1; }
+            found=$id
+        fi
+    done
+}
+
+new_record() {
+    local oid=$1 title=$2 from=$3
+    allocate_id || return 1
+    local id=$new_id
+    hash[$id]=$oid; name[$id]=$title; tags[$id]=''; notes[$id]=''
+    origin[$id]=$from
+    created[$id]=$(g show -s --format=%ct "$oid") || return 1
+    pinned[$id]=0; state[$id]=active; prior[$id]=none
+    write_record "$id"
+}
+
+reconcile() {
+    [[ ! -e $store/pending ]] || { fail 'unfinished operation; run doctor'; return 1; }
+    local i id oid msg from
+    for ((i=${#native_oid[@]}-1; i>=0; i--)); do
+        oid=${native_oid[i]}
+        msg=${native_msg[i]}
+        from='unknown'
+        find_id "$oid" || return 1
+        if [[ -z $found ]]; then
+            if [[ $msg =~ ^(WIP\ on|On)\ ([^:]+): ]]; then
+                from=${BASH_REMATCH[2]}
+            fi
+            new_record "$oid" "$msg" "$from" || return 1
+        elif [[ ${state[$found]} == missing ]]; then
+            state[$found]=active
+            write_record "$found" || return 1
+        elif [[ ${state[$found]} != active ]]; then
+            fail "native stash overlaps ${state[$found]} ID $found; run doctor"; return 1
+        fi
+    done
+    for id in "${!hash[@]}"; do
+        [[ ${state[$id]} == active ]] || continue
+        native_count "${hash[$id]}"
+        if (( count == 0 )); then
+            state[$id]=missing
+            write_record "$id" || return 1
+        fi
+    done
+}
+
+valid_id() {
+    [[ $1 =~ ^[0-9]{3,9}$ ]] || { fail 'invalid ID (use the displayed ID)'; return 2; }
+    [[ -n ${hash[$1]+present} ]] || { fail "unknown ID: $1"; return 1; }
+}
+
+available() {
+    valid_id "$1" || return $?
+    local oid=${hash[$1]}
+    [[ ${state[$1]} != missing ]] || { fail 'stash disappeared outside GitShelf'; return 1; }
+    if [[ ${state[$1]} == active ]]; then
+        refresh_native || return 1
+        native_count "$oid"
+        (( count == 1 )) || { fail 'native stash missing or ambiguous'; return 1; }
+    else
+        [[ $(g rev-parse --verify "refs/gitshelf/$1" 2>/dev/null) == "$oid" ]] ||
+            { fail 'recovery ref missing or changed'; return 1; }
+    fi
+    g cat-file -e "$oid^{commit}" || return 1
+}
+
+ordered_ids() {
+    local collection=$1 id
+    for id in "${!hash[@]}"; do
+        [[ ${state[$id]} == "$collection" ]] || continue
+        printf '%s %s %s\n' "${pinned[$id]}" "${created[$id]}" "$id"
+    done | sort -k1,1nr -k2,2nr -k3,3nr | awk '{print $3}'
+}
+
+list_entries() {
+    local collection=active id title
+    case ${1:-} in
+        '') ;;
+        --archived) collection=archive ;;
+        --trash) collection=trash ;;
+        --missing) collection=missing ;;
+        *) fail 'list: unknown option'; return 2 ;;
+    esac
+    (( $# <= 1 )) || { fail 'list: too many arguments'; return 2; }
+    printf '%-9s %-28s %s\n' ID NAME BRANCH
+    while IFS= read -r id; do
+        [[ -n $id ]] || continue
+        title=$(safe_text "${name[$id]}")
+        printf '%-9s %-28.28s %s\n' "$id" "$title" "$(safe_text "${origin[$id]}")"
+    done < <(ordered_ids "$collection")
+}
+
 main() {
-    case ${1:-help} in
-        help|--help|-h) usage ;;
-        --version) printf 'GitShelf v0.1.0\n' ;;
-        --repo) 
-            (( $# == 2 )) || { fail 'usage: --repo PATH'; return 2; }
-            repo_open "$2" || return 1
-            prepare_store || return 1
-            load_all || return 1
-            native_list
-            ;;
-        *) fail "unknown command: $1"; return 2 ;;
+    local repo=.
+    while (( $# )); do
+        case $1 in 
+            --repo) 
+                (( $# >= 2 )) || { fail 'missing repository path'; return 2; }
+                repo=$2; shift 2 ;;
+            --no-color) no_color=1; shift ;;
+            --help|-h) usage; return ;;
+            --) shift; break ;;
+            *) break ;;
+        esac
+    done
+    local cmd=${1:-list}
+    (( $# )) && shift
+    case $cmd in 
+        help|--help) usage; return ;;
+        --version) printf 'GitShelf v0.1.0\n'; return ;;
+    esac
+    repo_open "$repo" || return 1
+    prepare_store || return 1
+    load_all && refresh_native && reconcile || return 1
+    case $cmd in
+        list) list_entries "$@" ;;
+        native) native_list ;;
+        *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }
 
