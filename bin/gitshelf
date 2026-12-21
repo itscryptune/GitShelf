@@ -10,6 +10,43 @@ usage() {
         'Commands: help, --version'
 }
 
+refresh_native() {
+    local rows oid selector subject
+    rows=$(g stash list --format='%H%x09%gd%x09%gs') || return 1
+    native_oid=() native_sel=() native_msg=()
+    [[ -z $rows ]] && return 0
+    while IFS=$'\t' read -r oid selector subject; do
+        [[ $oid =~ ([0-9a-f]{40}|[0-9a-f]{64})$ && $selector =~ ^stash@\{[0-9]+\}$ ]] || {
+            fail 'unexpected stash list'; return 1;
+        }
+        native_oid+=("$oid")
+        native_sel+=("$selector")
+        native_msg+=("$subject")
+    done <<< "$rows"
+}
+
+native_count() {
+    local oid=$1 i
+    count=0; selector=''
+    for i in "${!native_oid[@]}"; do
+        if [[ ${native_oid[i]} == "$oid" ]]; then
+            ((count+=1)); selector=${native_sel[i]}
+        fi
+    done
+}
+
+safe_text() {
+    printf '%s' "$1" | LC_ALL=C tr '\000-\037\177' '?'
+}
+
+native_list() {
+    local i
+    refresh_native || return 1
+    for i in "${!native_oid[@]}"; do
+        printf '%s %s %s\n' "${native_oid[i]:0:8}" "${native_sel[i]}" "$(safe_text "${native_msg[i]}")"
+    done
+}
+
 main() {
     case ${1:-help} in
         help|--help|-h) usage ;;
@@ -17,7 +54,7 @@ main() {
         --repo) 
             (( $# == 2 )) || { fail 'usage: --repo PATH'; return 2; }
             repo_open "$2" || return 1
-            printf 'root: %s \ncommon: %s\nbranch: %s\n' "$root" "$common" "$branch"
+            native_list
             ;;
         *) fail "unknown command: $1"; return 2 ;;
     esac
