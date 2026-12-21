@@ -138,7 +138,7 @@ find_id() {
     local oid=$1 id
     found=''
     for id in "${!hash[@]}"; do
-        if [[ ${hash[id]} == "$oid" ]]; then
+        if [[ ${hash[$id]} == "$oid" ]]; then
             [[ -z $found ]] || { fail 'duplicate metadata object'; return 1; }
             found=$id
         fi
@@ -264,6 +264,71 @@ save_stash() {
     printf 'Saved %s\n' "$found"
 }
 
+edit_text() {
+    local field=$1 id=${2:-} value=${3:-}
+    (( $# == 3 )) || { fail "$field: expected ID and text"; return 2; }
+    valid_id "$id" || return $?
+    case $field in
+        rename) [[ -n $value ]] || { fail 'empty name'; return 2; }
+            name[$id]=$value ;;
+        note) notes[$id]=$value ;;
+    esac
+    write_record "$id"
+}
+
+edit_tag() {
+    local id=${1:-} tag=${2:-} mode=${3:-} item
+    (( $# == 2 || $# == 3 )) || { fail 'tag: ID TAG [--remove]'; return 2; }
+    valid_id "$id" || return $?
+    tag=${tag,,}
+    [[ $tag =~ ^[a-z0-9][a-z0-9_.-]*$ && ( -z $mode || $mode == --remove ) ]] ||
+        { fail 'tag: letters, digits, dot, dash or underscore; optional --remove'; return 2; }
+    local -a items=() kept=()
+    IFS=, read -r -a items <<< "${tags[$id]}"
+    for item in "${items[@]}"; do
+        [[ $item == "$tag" ]] || kept+=("$item")
+    done
+    [[ $mode == --remove ]] || kept+=("$tag")
+    local IFS=,
+    tags[$id]="${kept[*]}"
+    write_record "$id"
+}
+
+set_pin() {
+    local value=$1 id=${2:-}
+    (( $# == 2 )) || { fail 'pin/unpin: expected ID'; return 2; }
+    valid_id "$id" || return $?
+    pinned[$id]=$value
+    write_record "$id" 
+}
+
+show_entry() {
+    (( $# == 1 )) || { fail 'show: expected ID'; return 2; }
+    local id=$1
+    valid_id "$id" || return $?
+    printf 'ID: %s\nName: %s\nObject: %s\nBranch: %s\nState: %s\n' \
+        "$id" "$(safe_text "${name[$id]}")" "${hash[$id]}" "$(safe_text "${original[$id]}")" "${state[$id]}"
+    printf 'Created (epoch): %s\nTags: %s\nNotes: %s\nPinned: %s\n' \
+        "${created[$id]}" "$(safe_text "${tags[$id]}")" "$(safe_text "${notes[$id]}")" "${pinned[$id]}" 
+}
+
+matches_test() {
+    local id=$1 query=${2,,} hay
+    hay="$id ${name[$id]} ${tags[$id]} ${notes[$id]} ${origin[$id]}"
+    [[ ${hay,,} == *"$query"* ]]
+}
+
+search_entries() {
+    (( $# == 1 )) || { fail 'search: expected one query'; return 2; }
+    local id 
+    for id in "${!hash[@]}"; do
+        [[ ${state[$id]} != missing ]] || continue
+        if matches_test "$id" "$1"; then
+            printf '%s %s [%s]\n' "$id" "$(safe_text "${name[$id]}")" "${state[$id]}"
+        fi
+    done | sort
+}
+
 main() {
     local repo=.
     while (( $# )); do
@@ -290,6 +355,12 @@ main() {
         list) list_entries "$@" ;;
         native) native_list ;;
         save) save_stash "$@" ;;
+        rename|note) edit_text "$cmd" "$@" ;;
+        tag) edit_tag "$@" ;;
+        pin) set_pin 1 "$@" ;;
+        unpin) set_pin 0 "$@" ;;
+        show) show_entry "$@" ;;
+        search) search_entries "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }

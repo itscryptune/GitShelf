@@ -14,3 +14,5 @@
 > I added the counter and refresh logic. Each new stash gets a `GitShelf ID`, while existing ones are matched by their git hash. External changes to the stash list are reconciled when the app runs, and a missing entry is kept in the records rather than silently losing its metadata.
 
 > I added the save command around the git stash push, with an option to include untracked files. The wrapper compares the stash list before and after saving instead of relying only on Git's exit code. That should avoid reporting a new stash when there was nothing to save.
+
+> I fixed a small bug which was making the stash list duplicate itself. I added `rename`, `tags`, `notes` and `text search`. The name and notes belong to GitShelf's record, so changing them do not require rewriting the underlying stash. Tags are normalized to lowercase to avoid treating the same tag written in different cases as two separate tags.
