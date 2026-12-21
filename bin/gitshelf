@@ -16,7 +16,7 @@ refresh_native() {
     native_oid=() native_sel=() native_msg=()
     [[ -z $rows ]] && return 0
     while IFS=$'\t' read -r oid selector subject; do
-        [[ $oid =~ ([0-9a-f]{40}|[0-9a-f]{64})$ && $selector =~ ^stash@\{[0-9]+\}$ ]] || {
+        [[ $oid =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && $selector =~ ^stash@\{[0-9]+\}$ ]] || {
             fail 'unexpected stash list'; return 1;
         }
         native_oid+=("$oid")
@@ -47,6 +47,75 @@ native_list() {
     done
 }
 
+release_store_lock() {
+    rmdir -- "$store/lock" 2>/dev/null ||
+        printf 'gitshelf: could not remove lock: %s\n' "$store/lock" >&2
+}
+
+prepare_store() {
+    store=$common/gitshelf-v1
+    umask 077
+    mkdir -p "$store/records" || return 1
+    if ! mkdir -- "$store/lock"; then
+        fail "cannot acquire lock: $store/lock"; return 1
+    fi
+    trap release_store_lock EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 141' PIPE
+    trap 'exit 143' TERM
+}
+
+atomic_text() {
+    local target=$1 value=$2 tmp
+    tmp=$(mktemp "$store/.write.XXXXXX") || return 1
+    if ! printf '%s\n' "$value" > "$tmp" || ! mv -f -- "$tmp" "$target"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+}
+
+load_all() {
+    declare -gA hash=() name=() tags=() notes=() origin=() created=()
+    declare -gA pinned=() state=() prior=()
+    local file id
+    local -a fields=()
+    shopt -s nullglob
+    for file in "$store"/records/*; do
+        id=${file##*/}
+        fields=()
+        mapfile -d '' -t fields < "$file" || return 1
+        if [[ ! $id =~ ^[0-9]{3,9}$ || ${#fields[@]} != 10 || ${fields[0]} != 1 ||
+            ! ${fields[1]} =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ||
+            ! ${fields[6]} =~ ^[0-9]{1,12}$ ||
+            ! ${fields[7]} =~ ^[01]$ ||
+            ! ${fields[8]} =~ ^(active|archive|trash|missing)$ ||
+            ! ${fields[9]} =~ ^(active|archive|none)$ ]]; then
+            fail "invalid record: $id"; return 1
+        fi
+        local tail
+        tail=$(tail -c 1 -- "$file" | od -An -tu1)
+        [[ $tail =~ ^[[:space:]]*0[[:space:]]*$ ]] || {
+            fail "unterminated record: $id"; return 1;
+        }
+        hash[$id]=${fields[1]}; name[$id]=${fields[2]}
+        tags[$id]=${fields[3]}; notes[$id]=${fields[4]}
+        origin[$id]=${fields[5]}; created[$id]=${fields[6]}
+        pinned[$id]=${fields[7]}; state[$id]=${fields[8]}; prior[$id]=${fields[9]}
+    done
+}
+
+write_record() {
+    local id=$1 tmp
+    tmp=$(mktemp "$store/.record.XXXXXX") || return 1
+    if ! printf '%s\0' 1 "${hash[$id]}" "${name[$id]}" "${tags[$id]}" \
+        "${notes[$id]}" "${origin[$id]}" "${created[$id]}" "${pinned[$id]}" \
+        "${state[$id]}" "${prior[$id]}" > "$tmp" ||
+        ! mv -f -- "$tmp" "$store/records/$id"; then
+        rm -f -- "$tmp"; return 1
+    fi
+}
+
 main() {
     case ${1:-help} in
         help|--help|-h) usage ;;
@@ -54,6 +123,8 @@ main() {
         --repo) 
             (( $# == 2 )) || { fail 'usage: --repo PATH'; return 2; }
             repo_open "$2" || return 1
+            prepare_store || return 1
+            load_all || return 1
             native_list
             ;;
         *) fail "unknown command: $1"; return 2 ;;
@@ -66,7 +137,7 @@ repo_open() {
     }
     common=$(git -C "$root" rev-parse --git-common-dir) || return 1
     case $common in
-        /*) ;;
+        /*|[A-Za-z]:/*) ;;
         *) common=$root/$common ;;
     esac
     common=$(cd "$common" && pwd -P) || return 1

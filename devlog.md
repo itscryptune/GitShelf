@@ -8,3 +8,5 @@
 > I got the basic script and repo detection in place. I created a test directory `../GitShelf-test` for testing the git commands as not to mess my working directory. Looked at the difference between the working tree root and git's common directory using this separate test repo and a linked worktree. Using the common directory for GitShelf's data so both worktrees can refer the same records. 
 
 > I added the first reader for git's stash list. The `stash@{n}` position is useful for showing the list but not for remembering a stash, since adding or removing another entry can shift it. I am keeping the full object hash internally instead.
+
+> I started working on the local record store. I wanted to use `flock` for locking files but having some difficulty installing it so decided to go with mkdir to refuse a second process and rmdir on exit. Tested that a failed attempt leaves the existing lock alone.
