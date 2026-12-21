@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+
+fail() {
+    printf 'gitshelf: %s\n' "$*" >&2
+    return 1
+}
+
+usage() {
+    printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
+        'Commands: help, --version'
+}
+
+main() {
+    case ${1:-help} in
+        help|--help|-h) usage ;;
+        --version) printf 'GitShelf v0.1.0\n' ;;
+        --repo) 
+            (( $# == 2 )) || { fail 'usage: --repo PATH'; return 2; }
+            repo_open "$2" || return 1
+            printf 'root: %s \ncommon: %s\nbranch: %s\n' "$root" "$common" "$branch"
+            ;;
+        *) fail "unknown command: $1"; return 2 ;;
+    esac
+}
+
+repo_open() {
+    root=$(git -C "$1" rev-parse --show-toplevel 2>/dev/null) || {
+        fail 'not a Git working tree'; return 1;
+    }
+    common=$(git -C "$root" rev-parse --git-common-dir) || return 1
+    case $common in
+        /*) ;;
+        *) common=$root/$common ;;
+    esac
+    common=$(cd "$common" && pwd -P) || return 1
+    branch=$(git -C "$root" symbolic-ref --quiet --short HEAD) ||
+        branch=$(git -C "$root" rev-parse --short HEAD 2>/dev/null) || branch='(unborn)'
+}
+
+g() { git -C "$root" "$@"; }
+
+main "$@"
