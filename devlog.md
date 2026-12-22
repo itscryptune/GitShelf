@@ -28,3 +28,5 @@
 > I added `doctor` to report duplicate stash objects and incomplete operations. I planned for it in beginning finally adding it now.  Checked both cases by creating a duplicate entry and a test pending marker. The command reports the problem rather than deciding what to delete. 
 
 > I added comparison between stashed snapshots and restore for a selected tracked path. The restore first checks for the paths, then applies it only to the requested path. kept this limited to tracked files and avoided treating a user entered file path as a wildcard.
+
+> Branch restore now starts from the stash base and preserves the saved object. Also caught a mismatch when git was configured to hide untracked files, status could omit a draft that prevented apply. Changed status to explicitly include untracked paths, so it follows the same rule as the guard.

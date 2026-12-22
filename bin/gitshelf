@@ -8,7 +8,8 @@ fail() {
 usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
         'Commands: list, native, help, save, --version, rename, note, tag, pin, unpin, show,
-        search, inspect, diff, apply, archive, drop, recover, unarchive, pop, purge, doctor'
+        search, inspect, diff, apply, archive, drop, recover, unarchive, pop, purge, doctor, 
+        compare, ,restore, branch, status'
 }
 
 refresh_native() {
@@ -615,7 +616,7 @@ compare_entries() {
 }
 
 restore_paths() {
-    local id=${1:-} oid path
+    local id=${1:-} oid path candidate ok patch names
     (( $# >= 3 )) && [[ $2 == -- ]] || { fail 'restore: ID --PATH...'; return 2; }
     shift 2
     available "$id" || return $?
@@ -651,7 +652,34 @@ restore_paths() {
     printf 'Restored selected tracked changes from %s; stash preserved.\n' "$id"
 }
 
+branch_entry() {
+    (( $# == 2 )) || { fail 'branch: expected ID NAME'; return 2; }
+    local id=$1 next=$2 oid
+    available "$id" || return $?
+    [[ ${state[$id]} != trash ]] || { fail 'recover from trash first'; return 1; }
+    [[ $next != -* ]] && g check-ref-format "refs/heads/$next" || 
+        { fail 'invalid branch name'; return 2; }
+    clean_tree || return 1
+    oid=${hash[$id]}; parents "$oid" || return 1
+    g switch -c "$next" "$base" || return 1
+    apply_entry "$id"
+}
 
+status_entry() {
+    local id a=0 b=0 c=0 m=0
+    (( $# == 0 )) || { fail 'status takes no args'; return 2; }
+    for id in "${!state[@]}"; do
+        case ${state[$id]} in
+            active) ((a+=1)) ;;
+            archive) ((b+=1)) ;;
+            trash) ((c+=1)) ;;
+            missing) ((m+=1)) ;;
+        esac
+    done
+    printf 'Branch: %s\nActive: %s | Archive: %s | Trash: %s | Missing: %s\n' \
+        "$(safe_text "$branch")" "$a" "$b" "$c" "$m"
+    g status --short --untracked-files=all
+}
 
 main() {
     local repo=.
@@ -697,6 +725,8 @@ main() {
         purge) purge_entry "$@" ;;
         compare) compare_entries "$@" ;;
         restore) restore_paths "$@" ;;
+        branch) branch_entry "$@" ;;
+        status) status_entry "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }
