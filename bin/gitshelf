@@ -601,6 +601,58 @@ doctor() {
     return "$problems"
 }
 
+compare_entries() {
+    (( $# == 2 )) || { fail 'compare: expected two IDs'; return 2; }
+    local a=$1 b=$2 first second b1 b2
+    available "$a" || return $?
+    available "$b" || return $?
+    first=${hash[$a]}; second=${hash[$b]}
+    b1=$(g rev-parse "$first^1") || return 1
+    b2=$(g rev-parse "$second^1") || return 1
+    printf 'Tracked snapshot %s -> %s; untracked omitted\n' "$a" "$b"
+    [[ $b1 == "$b2" ]] || printf 'Different bases; not an apply prediction.\n'
+    tracked_diff --stat "$first" "$second"
+}
+
+restore_paths() {
+    local id=${1:-} oid path
+    (( $# >= 3 )) && [[ $2 == -- ]] || { fail 'restore: ID --PATH...'; return 2; }
+    shift 2
+    available "$id" || return $?
+    [[ ${state[$id]} != trash ]] || { fail 'recover from trash first'; return 1; }
+    clean_tree || return 1
+    oid=${hash[$id]}; parents "$oid" || return 1
+    names=$(mktemp "$store/.names.XXXXXX") || return 1
+    if ! tracked_diff --name-only --no-renames -z "$base" "$oid" > "$names"; then
+        rm -f "$names"; return 1
+    fi
+    for path in "$@"; do
+        ok=0
+        while IFS= read -r -d '' candidate; do
+            [[ $candidate != "$path" ]] || ok=1
+        done < "$names"
+        if (( ! ok )); then
+            rm -f "$names"; fail "not an exact changed tracked path: $(safe_text "$path")"; return 1
+        fi
+    done
+    rm -f "$names"
+    patch=$(mktemp "$store/.patch.XXXXX") || return 1
+    if ! g --literal-pathspecs --no-pager diff --no-ext-diff --no-textconv --no-color \
+        --binary --full-index --no-renames "$base" "$oid" -- "$@" > "$patch"; then
+            rm -f "$patch"; return 1
+    fi
+    if [[ ! -s $patch ]] || ! g apply --check "$patch"; then
+        rm -f "$patch"; fail 'selected patch does not apply; original stash preserved'; return 1
+    fi
+    if ! g apply "$patch"; then
+        rm -f "$patch"; fail 'restore failed; inspected actual Git status'; return 1
+    fi
+    rm -f "$patch"
+    printf 'Restored selected tracked changes from %s; stash preserved.\n' "$id"
+}
+
+
+
 main() {
     local repo=.
     while (( $# )); do
@@ -643,6 +695,8 @@ main() {
         unarchive) return_entry unarchive "$@" ;;
         pop) pop_entry "$@" ;; 
         purge) purge_entry "$@" ;;
+        compare) compare_entries "$@" ;;
+        restore) restore_paths "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }

@@ -26,3 +26,5 @@
 > I added recovery for archived and trashed entries. Trash remembers the previous collection, and pop applies the saved work before moving it to trash. Permanent deletion is a separate operation with explicit confirmation rather than another name for drop.
 
 > I added `doctor` to report duplicate stash objects and incomplete operations. I planned for it in beginning finally adding it now.  Checked both cases by creating a duplicate entry and a test pending marker. The command reports the problem rather than deciding what to delete. 
+
+> I added comparison between stashed snapshots and restore for a selected tracked path. The restore first checks for the paths, then applies it only to the requested path. kept this limited to tracked files and avoided treating a user entered file path as a wildcard.
