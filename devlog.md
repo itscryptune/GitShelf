@@ -24,3 +24,5 @@
 > I started the `archive` and `trash` flow. The important part is creating a recovery ref before removing the native stash entry, otherwise the object may eventually become unreachable. Also added confirmation and a pending marker to keep track of the transition if the operation stops midway
 
 > I added recovery for archived and trashed entries. Trash remembers the previous collection, and pop applies the saved work before moving it to trash. Permanent deletion is a separate operation with explicit confirmation rather than another name for drop.
+
+> I added `doctor` to report duplicate stash objects and incomplete operations. I planned for it in beginning finally adding it now.  Checked both cases by creating a duplicate entry and a test pending marker. The command reports the problem rather than deciding what to delete. 

@@ -8,7 +8,7 @@ fail() {
 usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
         'Commands: list, native, help, save, --version, rename, note, tag, pin, unpin, show,
-        search, inspect, diff, apply, archive, drop'
+        search, inspect, diff, apply, archive, drop, recover, unarchive, pop, purge, doctor'
 }
 
 refresh_native() {
@@ -493,7 +493,7 @@ return_entry() {
         *) fail 'entry is in the wrong collection'; return 1 ;;
     esac
     [[ $target == active || $target == archive ]] || { fail 'invalid previous state'; return 1; }
-    confirm_id "$id" "$action" "$options" || return $?
+    confirm_id "$id" "$action" "$option" || return $?
     oid=${hash[$id]}
     refresh_native || return 1
     native_count "$oid"
@@ -542,13 +542,13 @@ purge_entry() {
     elif (( $# == 1 )) && [[ -t 0 && -t 2 ]]; then
         printf 'Remove recovery permanently? Type %s: ' "$id" >&2
         IFS= read -r answer || return 1
-        [[ $answer == "$id" ]] || { fail 'cancalled'; return 1; }
+        [[ $answer == "$id" ]] || { fail 'cancelled'; return 1; }
     else
         fail 'purge: ID --confirm ID'; return 2
     fi
     refresh_native || return 1
     native_count "${hash[$id]}"
-    (( count == 0 )) || { fail 'object have a native stash; refusing purge'; return 1; }
+    (( count == 0 )) || { fail 'object has a native stash; refusing purge'; return 1; }
     begin_change purge "$id" deleted || return 1
     g update-ref -d "refs/gitshelf/$id" "${hash[$id]}" || return 1
     rm -- "$store/records/$id" || return 1
@@ -556,6 +556,49 @@ purge_entry() {
         'created[$id]' 'pinned[$id]' 'state[$id]' 'prior[$id]'
     finish_change || return 1
     printf 'Removed recovery record %s. Git may retain the object elsewhere.\n' "$id"
+}
+
+doctor() {
+    local id oid ref problems=0 line
+    printf 'Repository: %s\nStore: %s\n' "$(safe_text "$root")" "$(safe_text "$store")"
+    if [[ -e $store/pending ]]; then
+        printf 'Pending operation: %s\n' "$(safe_text "$(cat "$store/pending")")"
+        printf '%s\n' 'Do not remove pending until the object, reflog and record agree.'
+        problems=1
+    fi
+    if ! load_all || ! refresh_native; then
+        fail 'cannot read metadata; native stash list may still work'
+        g stash list
+        return 1
+    fi
+    for id in "${!hash[@]}"; do
+        oid=${hash[$id]}
+        native_count "$oid"
+        ref=$(g rev-parse --verify "refs/gitshelf/$id" 2>/dev/null) || ref=''
+        case ${state[$id]} in 
+            active) 
+                if (( count != 1 )) || [[ -n $ref ]]; then 
+                    printf '%s active mismatch: native=%s ref=%s\n' "$id" "$count" "${ref:-none}"
+                    problems=1
+                fi ;;
+            archive|trash)
+                if (( count != 0 )) || [[ $ref != "$oid" ]]; then
+                    printf '%s recovery mismatch: native=%s ref=%s\n' "$id" "$count" "${ref:-none}"
+                    problems=1
+                fi ;;
+            missing) printf '%s missing externally; recovery not guaranteed\n' "$id" ;;
+        esac
+    done
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        id=${line##*/}
+        if [[ ! $id =~ ^[0-9]{3,9}$ || -z ${hash[$id]+present} ]]; then
+            printf 'Unmatched recovery ref: %s\n' "$(safe_text "$line")"
+            problems=1
+        fi
+    done < <(g for-each-ref --format='%(refname)' refs/gitshelf/)
+    (( problems == 0 )) && printf 'No checked inconsistencies.\n'
+    return "$problems"
 }
 
 main() {
@@ -579,6 +622,7 @@ main() {
     esac
     repo_open "$repo" || return 1
     prepare_store || return 1
+    if [[ $cmd == doctor ]]; then doctor; return; fi
     load_all && refresh_native && reconcile || return 1
     case $cmd in
         list) list_entries "$@" ;;
