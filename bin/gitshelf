@@ -7,7 +7,8 @@ fail() {
 
 usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
-        'Commands: list, native, help, save, --version'
+        'Commands: list, native, help, save, --version, rename, note, tag, pin, unpin, show,
+        search, inspect, diff, apply, archive, drop'
 }
 
 refresh_native() {
@@ -417,6 +418,71 @@ apply_entry() {
     printf 'Applied %s; stash preserved.\n' "$id"
 }
 
+confirm_id() {
+    local id=$1 action=$2 option=${3:-} answer
+    [[ $option == --yes ]] && return 0
+    [[ -z $option ]] || { fail 'unknown confirmation flag'; return 2; }
+    if [[ ! -t 0 || ! -t 2 ]]; then
+        fail "$action requires --yes when noninteractive"; return 2
+    fi
+    printf '%s %s? Type its ID to confirm: ' "$action" "$id" >&2
+    IFS= read -r answer || return 1
+    [[ $answer == "$id" ]] || { fail 'cancelled'; return 1; }
+}
+
+begin_change() {
+    local action=$1 id=$2 target=$3
+    [[ ! -e $store/pending ]] || { fail 'unfinished operation; run doctor'; return 1; }
+    atomic_text "$store/pending" "$action $id ${hash[$id]} ${state[$id]} $target"
+}
+
+finish_change() {
+    rm -- "$store/pending"
+}
+
+hold_ref() {
+    local id=$1 oid=${hash[$1]} zero
+    printf -v zero '%0*d' "${#oid}" 0
+    g update-ref "refs/gitshelf/$id" "$oid" "$zero" || return 1
+    [[ $(g rev-parse --verify "refs/gitshelf/$id") == "$oid" ]]
+}
+
+drop_native() {
+    local oid=$1
+    refresh_native || return 1
+    native_count "$oid"
+    (( count == 1 )) || { fail 'native stash missing or ambiguous; recovery ref retained'; return 1; }
+    [[ $(g rev-parse --verify "$selector") == "$oid" ]] || {
+        fail 'native selector changed; recovery red retained'; return 1;
+    }
+    g stash drop "$selector" || return 1
+    refresh_native || return 1
+    native_count "$oid"
+    (( count == 0 )) || { fail 'object still in native reflog; inspect doctor'; return 1; }
+}
+
+move_entry() {
+    local target=$1 id=${2:-} option=${3:-} old
+    (( $# == 2 || $# == 3 )) || { fail "$target: ID [--yes]"; return 2; }
+    available "$id" || return $?
+    old=${state[$id]}
+    case "$old:$target" in
+        active:archive|active:trash|archive:trash) ;;
+        *) fail "cannot move $old to $target"; return 1 ;;
+    esac
+    confirm_id "$id" "Move to $target" "$option" || return $?
+    begin_change move "$id" "$target" || return 1
+    if [[ $old == active ]]; then
+        hold_ref "$id" || { fail 'could not create recovery ref; run doctor'; return 1; }
+        drop_native "${hash[$id]}" || return 1
+    fi
+    state[$id]=$target
+    if [[ $target == trash ]]; then prior[$id]=$old; else prior[$id]=none; fi
+    write_record "$id" || return 1
+    finish_change || return 1
+    printf 'Moved %s to %s; object retained.\n' "$id" "$target"
+}
+
 main() {
     local repo=.
     while (( $# )); do
@@ -452,6 +518,8 @@ main() {
         inspect) inspect_entry "$@" ;;
         diff) diff_entry "$@" ;;
         apply) apply_entry "$@" ;;
+        archive) move_entry archive "$@" ;;
+        drop) move_entry trash "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }
