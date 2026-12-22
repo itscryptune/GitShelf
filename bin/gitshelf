@@ -453,7 +453,7 @@ drop_native() {
     native_count "$oid"
     (( count == 1 )) || { fail 'native stash missing or ambiguous; recovery ref retained'; return 1; }
     [[ $(g rev-parse --verify "$selector") == "$oid" ]] || {
-        fail 'native selector changed; recovery red retained'; return 1;
+        fail 'native selector changed; recovery ref retained'; return 1;
     }
     g stash drop "$selector" || return 1
     refresh_native || return 1
@@ -481,6 +481,81 @@ move_entry() {
     write_record "$id" || return 1
     finish_change || return 1
     printf 'Moved %s to %s; object retained.\n' "$id" "$target"
+}
+
+return_entry() {
+    local action=$1 id=${2:-} option=${3:-} target oid
+    (( $# == 2 || $# == 3 )) || { fail "$action: ID [--yes]"; return 2; }
+    available "$id" || return $?
+    case "$action:${state[$id]}" in
+        recover:trash) target=${prior[$id]} ;;
+        unarchive:archive) target=active ;;
+        *) fail 'entry is in the wrong collection'; return 1 ;;
+    esac
+    [[ $target == active || $target == archive ]] || { fail 'invalid previous state'; return 1; }
+    confirm_id "$id" "$action" "$options" || return $?
+    oid=${hash[$id]}
+    refresh_native || return 1
+    native_count "$oid"
+    (( count == 0 )) || { fail 'object already appears in native stash'; return 1; }
+    begin_change "$action" "$id" "$target" || return 1
+    if [[ $target == active ]]; then
+        g stash store -m "$(safe_text "${name[$id]}")" "$oid" || return 1
+        refresh_native || return 1
+        native_count "$oid"
+        (( count == 1 )) || { fail 'native restore not verified'; return 1; }
+    fi
+    state[$id]=$target; prior[$id]=none
+    write_record "$id" || return 1
+    if [[ $target == active ]]; then 
+        g update-ref -d "refs/gitshelf/$id" "$oid" || return 1
+    fi
+    finish_change || return 1
+    printf 'Returned %s to %s\n' "$id" "$target"
+}
+
+pop_entry() {
+    local id=${1:-} index='' yes='' arg
+    (( $# >= 1 )) || { fail 'pop: ID [--index] [--yes]'; return 2; }
+    shift
+    for arg in "$@"; do
+        case $arg in
+            --index) index=$arg ;;
+            --yes) yes=$arg ;;
+            *) fail 'pop: unknown option'; return 2 ;;
+        esac
+    done
+    available "$id" || return $?
+    [[ ${state[$id]} == active ]] || { fail 'pop requires active stash'; return 1; }
+    confirm_id "$id" 'Apply then move to trash' "$yes" || return $?
+    if [[ -n  $index ]]; then apply_entry "$id" "$index" || return $?
+    else apply_entry "$id" || return $?; fi
+    move_entry trash "$id" --yes
+}
+
+purge_entry() {
+    local id=${1:-} answer
+    available "$id" || return $?
+    [[ ${state[$id]} == trash ]] || { fail 'purge requires trash'; return 1; }
+    if (( $# == 3 )) && [[ $2 == --confirm && $3 == "$id" ]]; then
+        :
+    elif (( $# == 1 )) && [[ -t 0 && -t 2 ]]; then
+        printf 'Remove recovery permanently? Type %s: ' "$id" >&2
+        IFS= read -r answer || return 1
+        [[ $answer == "$id" ]] || { fail 'cancalled'; return 1; }
+    else
+        fail 'purge: ID --confirm ID'; return 2
+    fi
+    refresh_native || return 1
+    native_count "${hash[$id]}"
+    (( count == 0 )) || { fail 'object have a native stash; refusing purge'; return 1; }
+    begin_change purge "$id" deleted || return 1
+    g update-ref -d "refs/gitshelf/$id" "${hash[$id]}" || return 1
+    rm -- "$store/records/$id" || return 1
+    unset 'hash[$id]' 'name[$id]' 'tags[$id]' 'notes[$id]' 'origin[$id]' \
+        'created[$id]' 'pinned[$id]' 'state[$id]' 'prior[$id]'
+    finish_change || return 1
+    printf 'Removed recovery record %s. Git may retain the object elsewhere.\n' "$id"
 }
 
 main() {
@@ -520,6 +595,10 @@ main() {
         apply) apply_entry "$@" ;;
         archive) move_entry archive "$@" ;;
         drop) move_entry trash "$@" ;;
+        recover) return_entry recover "$@" ;;
+        unarchive) return_entry unarchive "$@" ;;
+        pop) pop_entry "$@" ;; 
+        purge) purge_entry "$@" ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }

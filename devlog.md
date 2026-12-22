@@ -22,3 +22,5 @@
 > I added `apply` with a clean worktree check. The original stash stays in place if applying it fails. I checked the overlap case separatly so the conflict did not affect the rest of the tests. Created `../GitShelf-conflict` for this.
 
 > I started the `archive` and `trash` flow. The important part is creating a recovery ref before removing the native stash entry, otherwise the object may eventually become unreachable. Also added confirmation and a pending marker to keep track of the transition if the operation stops midway
+
+> I added recovery for archived and trashed entries. Trash remembers the previous collection, and pop applies the saved work before moving it to trash. Permanent deletion is a separate operation with explicit confirmation rather than another name for drop.
