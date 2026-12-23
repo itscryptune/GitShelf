@@ -30,3 +30,5 @@
 > I added comparison between stashed snapshots and restore for a selected tracked path. The restore first checks for the paths, then applies it only to the requested path. kept this limited to tracked files and avoided treating a user entered file path as a wildcard.
 
 > Branch restore now starts from the stash base and preserves the saved object. Also caught a mismatch when git was configured to hide untracked files, status could omit a draft that prevented apply. Changed status to explicitly include untracked paths, so it follows the same rule as the guard.
+
+> I started a terminal UI after getting the basic commands in place. Added a list, preview, arrow-key navigation and a scroll window. The layout uses the terminal size to decide how much to show. The edit handler releases the store lock as well as restoring the terminal.

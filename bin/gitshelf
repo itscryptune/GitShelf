@@ -9,7 +9,7 @@ usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
         'Commands: list, native, help, save, --version, rename, note, tag, pin, unpin, show,
         search, inspect, diff, apply, archive, drop, recover, unarchive, pop, purge, doctor, 
-        compare, ,restore, branch, status'
+        compare, ,restore, branch, status, tui'
 }
 
 refresh_native() {
@@ -681,6 +681,218 @@ status_entry() {
     g status --short --untracked-files=all
 }
 
+read_key() {
+    local next last
+    key=''
+    IFS= read -rsn1 key || return 1
+    if [[ $key == $'\e' ]]; then
+        if ! IFS= read -rsn1 -t .10 next; then key=ESC; return 0; fi
+        if [[ $next == '[' || $next == O ]]; then
+            IFS= read -rsn1 -t .10 last || { key=ESC; return 0; }
+            case $last in
+                A) key=UP ;;
+                B) key=DOWN ;;
+                H) key=HOME ;;
+                F) key=END ;;
+                5|6) IFS= read -rsn1 -t .10 next || :
+                    if [[ $last == 5 ]]; then key=PGUP; else key=PGDN; fi ;;
+                1|4|7|8) 
+                    IFS= read -rsn1 -t .10 next || :
+                    case $last in 1|7) key=HOME ;; *) key=END ;; esac ;;
+                *) key=UNKNOWN ;;
+            esac
+        else
+            key=UNKNOWN
+        fi
+    elif [[ -z $key ]]; then key=ENTER
+    elif [[ $key == $'\t' ]]; then key=TAB
+    fi    
+}
+
+term_size() {
+    cols=$(tput cols 2>/dev/null) || cols=80
+    rows=$(tput lines 2>/dev/null) || rows=24
+    [[ $cols =~ ^[0-9]+$ ]] || cols=80
+    [[ $rows =~ ^[0-9]+$ ]] || rows=24
+}
+
+term_cleanup() {
+    [[ -z ${saved_tty:-} ]] || stty "$saved_tty" 2>/dev/null || :
+    printf  '\033[0m\033[?25h\n'
+}
+
+line_prompt() {
+    printf '\n%s (empty cancels): ' "$1"
+    IFS= read -r reply || return 1
+    [[ -n $reply && $reply != *$'\e'* ]]
+}
+
+pause_screen() {
+    printf '\nPress Enter to return.'
+    IFS= read -r _ || :
+}
+
+ui_rows() {
+    local id old=${selected_id:-} i
+    visible=()
+    while IFS= read -r id; do
+        [[ -n $id ]] || continue
+        if [[ -z $query ]] || matches_text "$id" "$query" || matches_paths "$id" "$query"; then
+            visible+=("$id")
+        fi
+    done < <(ordered_ids "$collection")
+    (( pos < ${#visible[@]} )) || pos=$(("${#visible[@]}"-1))
+    (( pos >= 0 )) || pos=0
+    for i in "${!visible[@]}"; do
+        if [[ ${visible[i]} == "$old" ]]; then pos=$i; break; fi
+    done
+    selected_id=${visible[pos]:-}
+}
+
+age_label() {
+    local sec now
+    local seconds_per_minute=60
+    local seconds_per_hour=$((seconds_per_minute * 60))
+    local seconds_per_day=$((seconds_per_hour * 24))
+    now=$(date +%s) 
+    sec=$(( now - 10#$1 ))
+    (( sec >= 0)) || sec=0
+    if (( sec < seconds_per_minute )); then printf '%ss' "$sec"
+    elif (( sec < seconds_per_hour )); then printf '%sm' "$((sec/seconds_per_minute))"
+    elif (( sec < seconds_per_day )); then printf '%sh' "$((sec/seconds_per_hour))"
+    else printf '%sd' "$((sec/seconds_per_day))"; fi
+}
+
+rule() {
+    printf '%*s\n' "$cols" '' | tr ' ' '-'
+}
+
+screen_line() {
+    local text=$1
+    printf '%s\n' "${text:0:cols}"
+}
+
+count_collection() {
+    local id n=0
+    for id in "${!state[@]}"; do
+        [[ ${state[$id]} != "$1" ]] || ((n+=1)) 
+    done
+    printf '%s' "$n"
+}
+
+ui_preview() {
+    local id=$1 oid path counts a d adds=0 dels=0 binary=0 n=0
+    [[ -n $id ]] || { printf 'No matching stashes\n'; return; }
+    oid=${hash[$id]}
+    parents "$oid" || return  
+    screen_line "ID $id | Hash ${oid:0:8} | $(safe_text "${origin[$id]}") | $(age_label "${created[$id]}")"
+    screen_line "Tags: $(safe_text "${tags[$id]}") Notes: $(safe_text "${notes[$id]}")"
+    if (( cols < 55 )); then printf 'Enter: details\n'; return; fi
+    while IFS=$'\t' read -r a d path; do
+        [[ -n $a ]] || continue
+        if [[ $a == - || $d == - ]]; then ((binary+=1)); else
+            ((adds+=a, dels+=d))
+        fi
+        if (( n < 3 )); then screen_line " $(safe_text "$path")"; fi
+        ((n+=1))
+    done < <(tracked_diff --numstat "$base" "$oid")
+    screen_line "$n tracked files +$adds -$dels ($binary binary)"
+}
+
+ui_draw() {
+    local i id line title mark start end max
+    term_size
+    (( rows >= 12 )) || return 1
+    max=$((rows-16)); (( max >= 1 )) || max=1
+    (( cols >= 55 )) || max=$((rows-11))
+    page=$max
+    start=$((pos-max+1)); (( start >= 0 )) || start=0
+    end=$((start+max)); (( end <= ${#visible[@]} )) || end=${#visible[@]}
+    printf '\033[H\033[2J'
+    screen_line "gitshelf $(safe_text "$root") $(safe_text "$branch")"
+    rule
+    screen_line "Stashes $(count_collection active) Archive $(count_collection archive) Trash $(count_collection trash) [$collection]"
+    [[ -z $query ]] || screen_line "Search: $(safe_text "$query")"
+    if (( cols >= 55 )); then
+        printf ' %-9s %-23s %-12s %s\n' ID NAME BRANCH AGE
+    else
+        printf ' %-9s %s\n' ID NAME
+    fi
+    for ((i=start; i<end; i++)); do
+        id=${visible[i]}; mark=' '; title=$(safe_text "${name[$id]}")
+        [[ ${pinned[$id]} == 0 ]] || title="* $title"
+        (( i != pos )) || mark='>'
+        if (( cols >= 55 )); then
+            printf -v line '%s %-9s %-23.23s %-12.12s %s' "$mark" "$id" "$title" \
+                "$(safe_text "${origin[$id]}")" "$(age_label "${created[$id]}")"
+        else
+            printf -v line '%s %-9s %s' "$mark" "$id" "$title"
+        fi
+        if (( i == pos )) && [[ ${no_color:-0} == 0 && -z ${NO_COLOR:-} ]]; then
+            printf '\033[7m%s\033[0m\n' "${line:0:cols}"
+        else
+            screen_line "$line"
+        fi
+    done
+    rule
+    if (( rows >= 20 || cols < 55 )); then
+        ui_preview "$selected_id"
+    else
+        screen_line "${selected_id:-No matching stashes} Enter: details"
+    fi
+    rule
+    screen_line 'Enter details / search Esc clear'
+    local count=${#visible[@]} position=0 tree worktree
+    (( count == 0 )) || position=$((pos+1))
+    if ! worktree=$(g status --porcelain --untracked-files=all); then
+        tree=unknown
+    elif [[ -z $worktree ]]; then
+        tree=clean
+    else
+        tree=dirty
+    fi
+    screen_line "Tree $tree $position/$count Tab switch ? help q quit"
+}
+
+tui() {
+    if [[ ! -t 0 || ! -t 1 || ${TERM:-dumb} == dumb ]]; then list_entries; return; fi
+    term_size
+    if (( rows < 12 )); then list_entries; return; fi
+    local collection=active query='' pos=0 selected_id='' page=1
+    local -a visible=() 
+    saved_tty=$(stty -g 2>/dev/null) || saved_tty=''
+    trap 'release_store_lock; term_cleanup' EXIT
+    printf '\033[?25l'
+    while :; do
+        load_all && refresh_native && reconcile || return 1
+        ui_rows
+        if ! ui_draw; then printf '\033[2J\033[H'; list_entries; return; fi 
+        read_key || break
+        case $key in
+            q) break ;;
+            UP|k) ((pos-=1)) ;;
+            DOWN|j) ((pos+=1)) ;;
+            HOME) pos=0 ;;
+            END) pos=$(("${#visible[@]}"-1)) ;;
+            PGUP) ((pos-=page)) ;;
+            PGDN) ((pos+=page)) ;;
+            TAB)
+                case $collection in
+                    active) collection=archive ;;
+                    archive) collection=trash ;;
+                    trash) collection=active ;;
+                esac
+                pos=0; selected_id=''; query='' ;;
+            /) if line_prompt 'Search'; then query=$reply; pos=0; selected_id=''; fi ;;
+            ESC) query=''; pos=0; selected_id='' ;;
+            ENTER) [[ -z $selected_id ]] || { inspect_entry "$selected_id"; pause_screen; } ;;
+        esac
+        case $key in UP|k|DOWN|j|HOME|END|PGUP|PGDN) 
+            selected_id='' ;;
+        esac
+    done
+}
+
 main() {
     local repo=.
     while (( $# )); do
@@ -727,6 +939,7 @@ main() {
         restore) restore_paths "$@" ;;
         branch) branch_entry "$@" ;;
         status) status_entry "$@" ;;
+        tui) tui ;;
         *) fail "unknown command: $cmd"; return 2 ;;
     esac
 }
