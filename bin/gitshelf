@@ -9,7 +9,7 @@ usage() {
     printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
         'Commands: list, native, help, save, --version, rename, note, tag, pin, unpin, show,
         search, inspect, diff, apply, archive, drop, recover, unarchive, pop, purge, doctor, 
-        compare, ,restore, branch, status, tui'
+        compare, restore, branch, status, tui'
 }
 
 refresh_native() {
@@ -209,11 +209,18 @@ available() {
 }
 
 ordered_ids() {
-    local collection=$1 id
+    local collection=$1 id title
     for id in "${!hash[@]}"; do
         [[ ${state[$id]} == "$collection" ]] || continue
-        printf '%s %s %s\n' "${pinned[$id]}" "${created[$id]}" "$id"
-    done | sort -k1,1nr -k2,2nr -k3,3nr | awk '{print $3}'
+        title=$(safe_text "${name[$id]}")
+        printf '%s\t%s\t%s\t%s\n' "${pinned[$id]}" "${created[$id]}" "$id" "${title,,}"
+    done | {
+        case ${sort_mode:-newest} in
+            oldest) sort -t $'\t' -k1,1nr -k2,2n -k3,3n ;;
+            name) sort -t $'\t' -k1,1nr -k4,4 -k3,3n ;;
+            *) sort -t $'\t' -k1,1nr -k2,2nr -k3,3nr ;;
+        esac
+    } | cut -f3
 }
 
 list_entries() {
@@ -322,10 +329,10 @@ matches_text() {
 
 search_entries() {
     (( $# == 1 )) || { fail 'search: expected one query'; return 2; }
-    local id 
+    local id
     for id in "${!hash[@]}"; do
         [[ ${state[$id]} != missing ]] || continue
-        if matches_text "$id" "$1" || matches_paths "$id" "$1"; then
+        if entry_matches "$id" "$1"; then
             printf '%s %s [%s]\n' "$id" "$(safe_text "${name[$id]}")" "${state[$id]}"
         fi
     done | sort
@@ -722,9 +729,11 @@ term_cleanup() {
 }
 
 line_prompt() {
-    printf '\n%s (empty cancels): ' "$1"
-    IFS= read -r reply || return 1
-    [[ -n $reply && $reply != *$'\e'* ]]
+    local rc
+    printf '\033[?25h\n%s (empty cancels): ' "$1"
+    IFS= read -r reply; rc=$?
+    printf '\033[?25l'
+    (( rc == 0 )) && [[ -n $reply && $reply != *$'\e'* ]]
 }
 
 pause_screen() {
@@ -737,7 +746,7 @@ ui_rows() {
     visible=()
     while IFS= read -r id; do
         [[ -n $id ]] || continue
-        if [[ -z $query ]] || matches_text "$id" "$query" || matches_paths "$id" "$query"; then
+        if [[ -z $query ]] || entry_matches "$id" "$query"; then
             visible+=("$id")
         fi
     done < <(ordered_ids "$collection")
@@ -808,7 +817,7 @@ ui_draw() {
     page=$max
     start=$((pos-max+1)); (( start >= 0 )) || start=0
     end=$((start+max)); (( end <= ${#visible[@]} )) || end=${#visible[@]}
-    printf '\033[H\033[2J'
+    printf '\033[?25l\033[H\033[2J'
     screen_line "gitshelf $(safe_text "$root") $(safe_text "$branch")"
     rule
     screen_line "Stashes $(count_collection active) Archive $(count_collection archive) Trash $(count_collection trash) [$collection]"
@@ -841,7 +850,7 @@ ui_draw() {
         screen_line "${selected_id:-No matching stashes} Enter: details"
     fi
     rule
-    screen_line 'Enter details / search Esc clear'
+    screen_line 'n save a apply v diff / search : actions'
     local count=${#visible[@]} position=0 tree worktree
     (( count == 0 )) || position=$((pos+1))
     if ! worktree=$(g status --porcelain --untracked-files=all); then
@@ -851,14 +860,14 @@ ui_draw() {
     else
         tree=dirty
     fi
-    screen_line "Tree $tree $position/$count Tab switch ? help q quit"
+    screen_line "Tree $tree $position/$count s:$sort_mode ? help q quit"
 }
 
 tui() {
     if [[ ! -t 0 || ! -t 1 || ${TERM:-dumb} == dumb ]]; then list_entries; return; fi
     term_size
     if (( rows < 12 )); then list_entries; return; fi
-    local collection=active query='' pos=0 selected_id='' page=1
+    local collection=active query='' pos=0 selected_id='' page=1 sort_mode=newest
     local -a visible=() 
     saved_tty=$(stty -g 2>/dev/null) || saved_tty=''
     trap 'release_store_lock; term_cleanup' EXIT
@@ -885,12 +894,107 @@ tui() {
                 pos=0; selected_id=''; query='' ;;
             /) if line_prompt 'Search'; then query=$reply; pos=0; selected_id=''; fi ;;
             ESC) query=''; pos=0; selected_id='' ;;
+            n) ui_action save "$selected_id" ;;
+            a) ui_action apply "$selected_id" ;;
+            v) ui_action diff "$selected_id" ;;
+            r) if [[ $collection == trash ]]; then ui_action recover "$selected_id"
+                else ui_action rename "$selected_id"; fi ;;
+            t) ui_action tag "$selected_id" ;;
+            p) ui_action pin "$selected_id" ;;
+            d) ui_action drop "$selected_id" ;;
+            u) ui_action unarchive "$selected_id" ;;
+            D) ui_action purge "$selected_id" ;;
+            :) palette "$selected_id" ;;
+            \?) ui_action help "$selected_id" ;;
+            s) 
+                case $sort_mode in
+                    newest) sort_mode=oldest ;;
+                    oldest) sort_mode=name ;;
+                    name) sort_mode=newest ;;
+                esac ;;
             ENTER) [[ -z $selected_id ]] || { inspect_entry "$selected_id"; pause_screen; } ;;
         esac
         case $key in UP|k|DOWN|j|HOME|END|PGUP|PGDN) 
             selected_id='' ;;
         esac
     done
+}
+
+view_patch() {
+    local id=$1 tmp pager=${PAGER:-less}
+    tmp=$(mktemp "$store/.view.XXXXXX") || return 1
+    if ! diff_entry "$id" > "$tmp"; then rm -f "$tmp"; return 1; fi
+    if ! command -v "$pager" >/dev/null 2>&1; then pager=cat; fi
+    "$pager" "$tmp"
+    rm -f "$tmp"
+}
+
+ui_action() {
+    local action=$1 id=$2 arg option=''
+    printf '\033[?25h\n'
+    case $action in
+        save)
+            line_prompt 'Name' || return
+            arg=$reply
+            line_prompt 'Include untracked? y/n' || return
+            if [[ $reply == y ]]; then save_stash "$arg" --include-untracked
+            elif [[ $reply == n ]]; then save_stash "$arg"
+            else fail 'enter y or n'; fi ;;
+        help)
+            printf '%s\n' 'j/k, arrows: move; Home/End: ends; PgUp/PgDn: page' \
+                'Tab: collection; /: search; s: sort; Esc: clear; q: quit' \
+                'Enter: inspect; n: save; a: apply; v: diff; r: rename/recover' \
+                't: tag; p: pin; d: trash; u: unarchive; D: purge; :: palette' ;;
+        *)
+            [[ -n $id ]] || { fail 'no selection'; pause_screen; return; }
+            case $action in
+                apply)
+                    if confirm_id "$id" 'Apply and preserve original' ''; then apply_entry "$id"; fi ;;
+                diff) view_patch "$id" ;;
+                rename) if line_prompt 'New name'; then edit_text rename "$id" "$reply"; fi ;;
+                tag) if line_prompt 'Tag'; then edit_tag "$id" "$reply"; fi ;;
+                note) if line_prompt 'Notes'; then edit_text note "$id" "$reply"; fi ;;
+                pin) set_pin "$((1-${pinned[$id]}))" "$id" ;;
+                archive) move_entry archive "$id" ;; 
+                drop) move_entry trash "$id" ;;
+                recover) return_entry recover "$id" ;;
+                unarchive) return_entry unarchive "$id" ;;
+                purge) purge_entry "$id" ;;
+                *) fail 'unknown action' ;;
+            esac ;;
+    esac
+    pause_screen
+    printf '\033[?25l'
+}
+
+palette() {
+    local id=$1 action
+    local -a options=(save help)
+    if [[ -n $id ]]; then
+        options+=(diff rename tag note pin)
+        case ${state[$id]} in
+            active) options+=(apply archive drop) ;;
+            archive) options+=(apply unarchive drop) ;;
+            trash) options+=(recover purge) ;;
+        esac
+    fi
+    printf '\nActions: %s\n' "${options[*]}"
+    line_prompt 'Action' || return
+    local -a matches=()
+    for action in "${options[@]}"; do
+        [[ $action == "$reply"* ]] && matches+=("$action")
+    done
+    (( ${#matches[@]} == 1 )) || { fail 'unknown or ambiguous action'; pause_screen; return; }
+    ui_action "${matches[0]}" "$id"
+}
+
+entry_matches() {
+    local id=$1 q=${2,,} wanted
+    case $q in
+        tag:*) wanted=${q#tag:}; [[ -n $wanted && ,${tags[$id]}, == *",$wanted,"* ]] ;;
+        branch:*) wanted=${q#branch:}; [[ -n $wanted && ${origin[$id],,} == "$wanted" ]] ;;
+        *) matches_text "$id" "$q" || matches_paths "$id" "$q" ;;
+    esac
 }
 
 main() {
@@ -906,7 +1010,8 @@ main() {
             *) break ;;
         esac
     done
-    local cmd=${1:-list}
+    local cmd=${1:-}
+    if [[ -z $cmd ]]; then cmd=tui; fi
     (( $# )) && shift
     case $cmd in 
         help|--help) usage; return ;;

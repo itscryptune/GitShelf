@@ -32,3 +32,5 @@
 > Branch restore now starts from the stash base and preserves the saved object. Also caught a mismatch when git was configured to hide untracked files, status could omit a draft that prevented apply. Changed status to explicitly include untracked paths, so it follows the same rule as the guard.
 
 > I started a terminal UI after getting the basic commands in place. Added a list, preview, arrow-key navigation and a scroll window. The layout uses the terminal size to decide how much to show. The edit handler releases the store lock as well as restoring the terminal.
+
+> I connected shortcuts to the existing command functions and added the pager and prompts. The CLI and TUI now share the sesrch filter. The first tag prefix check could match untagged entries when given an empty value. Added a nonempty check and kept ordinary text search unchanged.
