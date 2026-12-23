@@ -36,3 +36,5 @@
 > I connected shortcuts to the existing command functions and added the pager and prompts. The CLI and TUI now share the sesrch filter. The first tag prefix check could match untagged entries when given an empty value. Added a nonempty check and kept ordinary text search unchanged.
 
 > I tightened the terminal layout and finished the command help. Counted how many rows the preview needs instead of quessing, then reused `screen_line` for the table heading and short preview messages. Checked the layout at different terminal sized before moving on. Also updated the `Usage`.
+
+> I build a local installer for `./local/bin`. Copy paste the repeated code from by other github repo as boilerplate.  
