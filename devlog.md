@@ -40,3 +40,5 @@
 > I build a local installer for `./local/bin`. Copy paste the repeated code from by other github repo as boilerplate.
 
 > I created the `README.md`
+
+> I am preparing the new release v1.0.0 on Github
