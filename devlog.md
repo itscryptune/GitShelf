@@ -37,4 +37,6 @@
 
 > I tightened the terminal layout and finished the command help. Counted how many rows the preview needs instead of quessing, then reused `screen_line` for the table heading and short preview messages. Checked the layout at different terminal sized before moving on. Also updated the `Usage`.
 
-> I build a local installer for `./local/bin`. Copy paste the repeated code from by other github repo as boilerplate.  
+> I build a local installer for `./local/bin`. Copy paste the repeated code from by other github repo as boilerplate.
+
+> I created the `README.md`
