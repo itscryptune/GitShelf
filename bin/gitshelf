@@ -6,10 +6,16 @@ fail() {
 }
 
 usage() {
-    printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] COMMAND' \
-        'Commands: list, native, help, save, --version, rename, note, tag, pin, unpin, show,
-        search, inspect, diff, apply, archive, drop, recover, unarchive, pop, purge, doctor, 
-        compare, restore, branch, status, tui'
+    printf '%s\n' 'Usage: gitshelf [--repo PATH] [--no-color] [COMMAND]' \
+        'list [--archived|--trash|--missing], status, native, tui' \
+        'save [NAME] [--include-untracked] [--keep-index]' \
+        'show ID, inspect ID, diff ID [-- PATH...], search QUERY' \
+        'rename ID NAME,  note ID TEXT, tag ID TAG [--remove], pin ID, unpin ID' \
+        'apply ID [--index], pop ID [--index] [--yes], restore ID -- PATH...' \
+        'branch ID NAME, compare ID ID' \
+        'archive ID [--yes], unarchive ID [--yes], drop ID [--yes]' \
+        'recover ID [--yes], purge ID --confirm ID, doctor' \
+        '--version, help'
 }
 
 refresh_native() {
@@ -791,12 +797,12 @@ count_collection() {
 
 ui_preview() {
     local id=$1 oid path counts a d adds=0 dels=0 binary=0 n=0
-    [[ -n $id ]] || { printf 'No matching stashes\n'; return; }
+    [[ -n $id ]] || { screen_line 'No matching stashes'; return; }
     oid=${hash[$id]}
     parents "$oid" || return  
     screen_line "ID $id | Hash ${oid:0:8} | $(safe_text "${origin[$id]}") | $(age_label "${created[$id]}")"
     screen_line "Tags: $(safe_text "${tags[$id]}") Notes: $(safe_text "${notes[$id]}")"
-    if (( cols < 55 )); then printf 'Enter: details\n'; return; fi
+    if (( cols < 55 )); then screen_line 'Enter: details'; return; fi
     while IFS=$'\t' read -r a d path; do
         [[ -n $a ]] || continue
         if [[ $a == - || $d == - ]]; then ((binary+=1)); else
@@ -812,8 +818,10 @@ ui_draw() {
     local i id line title mark start end max
     term_size
     (( rows >= 12 )) || return 1
-    max=$((rows-16)); (( max >= 1 )) || max=1
-    (( cols >= 55 )) || max=$((rows-11))
+    local fixed_rows=10 preview_rows=1
+    (( rows < 20 )) || preview_rows=6
+    max=$((rows-fixed_rows-preview_rows))
+    (( max >= 1 )) || max=1
     page=$max
     start=$((pos-max+1)); (( start >= 0 )) || start=0
     end=$((start+max)); (( end <= ${#visible[@]} )) || end=${#visible[@]}
@@ -823,10 +831,11 @@ ui_draw() {
     screen_line "Stashes $(count_collection active) Archive $(count_collection archive) Trash $(count_collection trash) [$collection]"
     [[ -z $query ]] || screen_line "Search: $(safe_text "$query")"
     if (( cols >= 55 )); then
-        printf ' %-9s %-23s %-12s %s\n' ID NAME BRANCH AGE
+        printf -v line ' %-9s %-23s %-12s %s' ID NAME BRANCH AGE
     else
-        printf ' %-9s %s\n' ID NAME
+        printf -v line ' %-9s %s' ID NAME
     fi
+    screen_line "$line"
     for ((i=start; i<end; i++)); do
         id=${visible[i]}; mark=' '; title=$(safe_text "${name[$id]}")
         [[ ${pinned[$id]} == 0 ]] || title="* $title"
@@ -844,7 +853,7 @@ ui_draw() {
         fi
     done
     rule
-    if (( rows >= 20 || cols < 55 )); then
+    if (( rows >= 20 )); then
         ui_preview "$selected_id"
     else
         screen_line "${selected_id:-No matching stashes} Enter: details"
@@ -1017,6 +1026,13 @@ main() {
         help|--help) usage; return ;;
         --version) printf 'GitShelf v0.1.0\n'; return ;;
     esac
+    if (( BASH_VERSINFO[0] < 4 || ( BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4 ) )); then
+        fail 'Bash 4.4 or newer required'; return 1
+    fi
+    local utility
+    for utility in git mktemp tr od tail mv mkdir rmdir rm sort awk cut date cat; do
+        command -v "$utility" >/dev/null || { fail "missing utility: $utility"; return 1; }
+    done
     repo_open "$repo" || return 1
     prepare_store || return 1
     if [[ $cmd == doctor ]]; then doctor; return; fi

@@ -34,3 +34,5 @@
 > I started a terminal UI after getting the basic commands in place. Added a list, preview, arrow-key navigation and a scroll window. The layout uses the terminal size to decide how much to show. The edit handler releases the store lock as well as restoring the terminal.
 
 > I connected shortcuts to the existing command functions and added the pager and prompts. The CLI and TUI now share the sesrch filter. The first tag prefix check could match untagged entries when given an empty value. Added a nonempty check and kept ordinary text search unchanged.
+
+> I tightened the terminal layout and finished the command help. Counted how many rows the preview needs instead of quessing, then reused `screen_line` for the table heading and short preview messages. Checked the layout at different terminal sized before moving on. Also updated the `Usage`.
